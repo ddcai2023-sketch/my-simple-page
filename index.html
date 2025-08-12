@@ -1,0 +1,486 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Three.js 单文件 · 3D 太阳系（条状粒子 + 拖影后处理）</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#000}
+  #app{position:fixed;inset:0}
+  canvas{display:block}
+
+  .info{
+    position:fixed;left:16px;top:16px;min-width:220px;max-width:320px;color:#eaf1ff;
+    background:rgba(14,20,36,.55);border:1px solid rgba(255,255,255,.15);
+    border-radius:12px;padding:12px 14px;font:14px/1.5 system-ui,-apple-system,Segoe UI,Roboto,Arial;
+    backdrop-filter:blur(10px) saturate(130%);-webkit-backdrop-filter:blur(10px) saturate(130%);
+    user-select:none;pointer-events:none;box-shadow:0 10px 28px rgba(0,0,0,.35)
+  }
+  .info .t{font-weight:700;font-size:16px;margin-bottom:6px}
+  .info .dim{color:#9fb0d7}
+
+  .ui{
+    position:fixed;right:16px;top:16px;width:320px;color:#eaf1ff;
+    background:rgba(14,20,36,.55);border:1px solid rgba(255,255,255,.15);
+    border-radius:14px;padding:14px 14px 10px;backdrop-filter:blur(12px) saturate(140%);
+    -webkit-backdrop-filter:blur(12px) saturate(140%);box-shadow:0 10px 28px rgba(0,0,0,.35);
+    font:13px/1.4 system-ui,-apple-system,Segoe UI,Roboto,Arial
+  }
+  .ui h2{margin:0 0 10px;font-size:14px;letter-spacing:.04em;text-transform:uppercase;color:#9cc3ff}
+  .row{display:flex;align-items:center;gap:8px;margin:8px 0}
+  .row label{flex:0 0 110px;color:#cbd7ff}
+  .row input[type=range]{flex:1}
+  .row .v{width:48px;text-align:right;color:#9fb2ff}
+  .toggle{display:flex;align-items:center;gap:10px;margin:8px 0}
+  .btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+  button{
+    appearance:none;border:1px solid rgba(255,255,255,.25);color:#eaf0ff;background:rgba(60,80,130,.25);
+    border-radius:10px;padding:8px 10px;cursor:pointer;box-shadow:inset 0 0 20px rgba(120,160,255,.12);
+    transition:.15s; font-size:12px
+  }
+  button:hover{transform:translateY(-1px);background:rgba(80,110,170,.35)}
+  .status{
+    position:fixed;right:16px;bottom:14px;color:#9db4ff;background:rgba(14,20,36,.55);
+    border:1px solid rgba(255,255,255,.12);border-radius:10px;padding:6px 10px;font:12px/1.3 system-ui
+  }
+</style>
+</head>
+<body>
+<div id="app"></div>
+
+<!-- 点击信息 -->
+<div class="info" id="info">
+  <div class="t">太阳</div>
+  <div class="dim">提示：</div>点击行星查看名称、公转周期、与太阳的可视距离。
+</div>
+
+<!-- 控制台（新增拖影控制） -->
+<div class="ui">
+  <h2>控制台</h2>
+  <div class="row">
+    <label>公转速度</label>
+    <input id="orbitSpd" type="range" min="0" max="5" step="0.01" value="1.3">
+    <div class="v" id="orbitVal">1.30×</div>
+  </div>
+  <div class="row">
+    <label>自转速度</label>
+    <input id="spinSpd" type="range" min="0" max="5" step="0.01" value="1.0">
+    <div class="v" id="spinVal">1.00×</div>
+  </div>
+  <div class="toggle">
+    <input id="showOrbits" type="checkbox" checked>
+    <label for="showOrbits">显示轨道与粒子</label>
+  </div>
+  <div class="toggle">
+    <input id="pause" type="checkbox">
+    <label for="pause">暂停动画</label>
+  </div>
+  <div class="row">
+    <label>拖影强度</label>
+    <input id="trailStr" type="range" min="0" max="0.95" step="0.01" value="0.80">
+    <div class="v" id="trailVal">0.80</div>
+  </div>
+  <div class="toggle">
+    <input id="trailOn" type="checkbox" checked>
+    <label for="trailOn">启用拖影</label>
+  </div>
+  <div class="btns">
+    <button id="reset">重置视角</button>
+    <button id="focusEarth">聚焦地球</button>
+    <button id="toggleFX">科幻粒子 开/关</button>
+    <button id="clearTrail">清除拖影</button>
+  </div>
+</div>
+<div class="status">拖拽旋转 · 滚轮缩放 · 点击行星查看信息</div>
+
+<!-- Three.js CDN（ESM + importmap） -->
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.164.1/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.164.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+/* =========================
+   导入模块
+========================= */
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+/* =========================
+   基础渲染（保持与场景独立，便于后处理）
+========================= */
+const app = document.getElementById('app');
+const renderer = new THREE.WebGLRenderer({ antialias:true, alpha:false, preserveDrawingBuffer:false });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.setClearColor(0x00060f, 1);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.15;
+app.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(55, innerWidth/innerHeight, 0.1, 10000);
+camera.position.set(0, 140, 420);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true; controls.minDistance = 60; controls.maxDistance = 2500;
+
+/* =========================
+   深空背景 + 星野
+========================= */
+const space = new THREE.Mesh(
+  new THREE.SphereGeometry(5000, 64, 64),
+  new THREE.MeshBasicMaterial({ color:0x02060f, side:THREE.BackSide })
+);
+scene.add(space);
+
+function createStarField(count=6000){
+  const g = new THREE.BufferGeometry();
+  const p = new Float32Array(count*3);
+  for(let i=0;i<count;i++){
+    const r=2200+Math.random()*2600, a=Math.random()*Math.PI*2, b=Math.acos(THREE.MathUtils.randFloatSpread(2));
+    p[i*3]=r*Math.sin(b)*Math.cos(a);
+    p[i*3+1]=r*Math.sin(b)*Math.sin(a);
+    p[i*3+2]=r*Math.cos(b);
+  }
+  g.setAttribute('position', new THREE.BufferAttribute(p,3));
+  const m = new THREE.PointsMaterial({ size:1.2, color:0x9ebaff, transparent:true, opacity:.92, depthWrite:false, blending:THREE.AdditiveBlending });
+  const pts = new THREE.Points(g,m); pts.matrixAutoUpdate=false; return pts;
+}
+scene.add(createStarField());
+
+/* =========================
+   太阳：发光 + Glow + 辐射粒子
+========================= */
+const SUN_R = 18;
+const glowTex = new THREE.TextureLoader().load(
+  "data:image/svg+xml;utf8,"+encodeURIComponent(`
+  <svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'>
+    <radialGradient id='g' cx='50%' cy='50%' r='50%'>
+      <stop offset='0%' stop-color='#FFD37A' stop-opacity='1'/>
+      <stop offset='60%' stop-color='#FF9E3D' stop-opacity='.55'/>
+      <stop offset='100%' stop-color='#FF6A00' stop-opacity='0'/>
+    </radialGradient>
+    <circle cx='128' cy='128' r='128' fill='url(#g)'/>
+  </svg>`));
+const sunCore = new THREE.Mesh(new THREE.SphereGeometry(SUN_R,64,64), new THREE.MeshBasicMaterial({ color:0xffc34d, toneMapped:false }));
+scene.add(sunCore);
+const sunGlow = new THREE.Sprite(new THREE.SpriteMaterial({ map:glowTex, transparent:true, depthWrite:false, blending:THREE.AdditiveBlending }));
+sunGlow.scale.setScalar(SUN_R*6.4); scene.add(sunGlow);
+
+const solar = (()=> {
+  const N=1800, g=new THREE.BufferGeometry(), pos=new Float32Array(N*3), vel=new Float32Array(N);
+  for(let i=0;i<N;i++){
+    const dir=new THREE.Vector3().randomDirection().multiplyScalar(THREE.MathUtils.randFloat(2,5));
+    pos[i*3]=dir.x; pos[i*3+1]=dir.y; pos[i*3+2]=dir.z;
+    vel[i]=THREE.MathUtils.randFloat(0.09,0.30);
+  }
+  g.setAttribute('position', new THREE.BufferAttribute(pos,3));
+  g.setAttribute('aVel', new THREE.BufferAttribute(vel,1));
+  const m=new THREE.PointsMaterial({ size:1.6, color:0xffd8a6, transparent:true, opacity:.95, depthWrite:false, blending:THREE.AdditiveBlending });
+  const pts=new THREE.Points(g,m);
+  pts.userData={pos,vel,enabled:true}; return pts;
+})();
+scene.add(solar);
+
+/* =========================
+   行星 + 轨道 + 条状粒子 InstancedMesh
+========================= */
+const PLANETS = [
+  { n:"水星", c:0xb1b1b1, r:2.2,  R:30,  d: 88,   rot:1407.6 },
+  { n:"金星", c:0xffcf9b, r:3.8,  R:45,  d: 225,  rot:-5832.5 },
+  { n:"地球", c:0x6fb1ff, r:4.0,  R:65,  d: 365,  rot:24 },
+  { n:"火星", c:0xff855f, r:3.0,  R:80,  d: 687,  rot:24.6 },
+  { n:"木星", c:0xf5d7a0, r:9.0,  R:120, d: 4333, rot:9.9 },
+  { n:"土星", c:0xf1e1ad, r:7.5,  R:160, d: 10759,rot:10.7, ring:true },
+  { n:"天王星", c:0x9fe6ff, r:6.2,  R:200, d: 30687,rot:-17.2 },
+  { n:"海王星", c:0x5fb0ff, r:6.0,  R:240, d: 60190,rot:16.1 },
+];
+
+const planets=[]; const orbitGroup=new THREE.Group(); scene.add(orbitGroup);
+
+function makeOrbitRing(R){
+  const seg=256, pts=[]; for(let i=0;i<=seg;i++){ const t=i/seg*Math.PI*2; pts.push(new THREE.Vector3(Math.cos(t)*R,0,Math.sin(t)*R)); }
+  const geo=new THREE.BufferGeometry().setFromPoints(pts);
+  const dashed=new THREE.LineDashedMaterial({ color:0x9fc2ff, dashSize:3.1, gapSize:1.8, transparent:true, opacity:.98 });
+  const line=new THREE.Line(geo,dashed); line.computeLineDistances(); line.renderOrder=1;
+  const halo=new THREE.Mesh(new THREE.RingGeometry(R-0.4,R+0.4,256),
+    new THREE.MeshBasicMaterial({ color:0x9fc2ff, transparent:true, opacity:.28, side:THREE.DoubleSide, depthWrite:false, blending:THREE.AdditiveBlending })
+  );
+  const g=new THREE.Group(); g.add(line); g.add(halo); return {g,line};
+}
+
+const streakTexture = new THREE.TextureLoader().load(
+  "data:image/svg+xml;utf8,"+encodeURIComponent(`
+  <svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 64'>
+    <defs><linearGradient id='g' x1='0' x2='1'>
+      <stop offset='0' stop-color='#ffffff' stop-opacity='0'/>
+      <stop offset='0.25' stop-color='#ffe9b5' stop-opacity='.55'/>
+      <stop offset='0.6' stop-color='#ffd37a' stop-opacity='1'/>
+      <stop offset='1' stop-color='#ffd37a' stop-opacity='0'/>
+    </linearGradient></defs>
+    <rect x='0' y='0' width='256' height='64' rx='32' fill='url(#g)'/>
+  </svg>`));
+streakTexture.colorSpace = THREE.SRGBColorSpace;
+
+function createOrbitStreaks(R, count=260, len=8, thick=1.2, color=0xffe6b3){
+  const geom = new THREE.PlaneGeometry(1,1);
+  const mat  = new THREE.MeshBasicMaterial({
+    color, map:streakTexture, transparent:true, depthWrite:false,
+    blending:THREE.AdditiveBlending, opacity:0.95, toneMapped:false
+  });
+  const inst = new THREE.InstancedMesh(geom, mat, count);
+  inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+
+  const ang = new Float32Array(count);
+  const spd = new Float32Array(count);
+  const off = new Float32Array(count);
+  for(let i=0;i<count;i++){
+    ang[i] = Math.random()*Math.PI*2;
+    spd[i] = THREE.MathUtils.randFloat(0.002, 0.009);
+    off[i] = THREE.MathUtils.randFloatSpread(0.9);
+  }
+  inst.userData = { R, len, thick, ang, spd, off };
+
+  const q = new THREE.Quaternion(), s = new THREE.Vector3(), m = new THREE.Matrix4();
+  for(let i=0;i<count;i++){
+    const a = ang[i], r = R + off[i];
+    const pos = new THREE.Vector3(Math.cos(a)*r, 0, Math.sin(a)*r);
+    const tangent = new THREE.Vector3(-Math.sin(a), 0, Math.cos(a)).normalize();
+    q.setFromUnitVectors(new THREE.Vector3(1,0,0), tangent);
+    s.set(len, thick, 1);
+    m.compose(pos, q, s);
+    inst.setMatrixAt(i, m);
+  }
+  inst.frustumCulled = false;
+  return inst;
+}
+
+PLANETS.forEach(p=>{
+  const pivot=new THREE.Group(); scene.add(pivot);
+
+  const core=new THREE.Mesh(new THREE.SphereGeometry(p.r,32,32), new THREE.MeshBasicMaterial({ color:p.c, toneMapped:false }));
+  const halo=new THREE.Sprite(new THREE.SpriteMaterial({ map:glowTex, color:p.c, transparent:true, depthWrite:false, blending:THREE.AdditiveBlending, opacity:.9 }));
+  halo.scale.setScalar(p.r*4.4);
+  const planet=new THREE.Group(); planet.add(core); planet.add(halo);
+  planet.position.set(p.R,0,0); pivot.add(planet);
+
+  if(p.ring){
+    const ring=new THREE.Mesh(new THREE.RingGeometry(p.r*1.3,p.r*2.1,64),
+      new THREE.MeshBasicMaterial({ color:0xf1e1ad, transparent:true, opacity:.6, side:THREE.DoubleSide, toneMapped:false })
+    );
+    ring.rotation.x = -Math.PI/3; planet.add(ring);
+  }
+
+  const {g:orbit,line}=makeOrbitRing(p.R); orbitGroup.add(orbit);
+  const streaks = createOrbitStreaks(p.R, p.R>150? 520: 360, p.R>150? 10: 8, 1.25, 0xffe6b3);
+  orbitGroup.add(streaks);
+
+  planets.push({ ...p, pivot, group:planet, core, line, streaks });
+});
+
+/* =========================
+   点击拾取 & 信息面板
+========================= */
+const ray = new THREE.Raycaster(); const mouse=new THREE.Vector2(); const info=document.getElementById('info');
+function setInfo(pl){
+  if(!pl){ info.innerHTML='<div class="t">太阳</div><div class="dim">提示：</div>点击行星查看信息'; return; }
+  const km=Math.round(pl.R*2.5e6);
+  info.innerHTML = `
+    <div class="t">${pl.n}</div>
+    <div class="dim">与太阳可视距离：</div>${pl.R.toFixed(1)} u（≈ ${km.toLocaleString()} km）
+    <div class="dim">公转周期（地球日）：</div>${pl.d.toLocaleString()} d
+    <div class="dim">自转周期（小时）：</div>${pl.rot.toLocaleString()} h
+  `;
+}
+renderer.domElement.addEventListener('pointerdown', e=>{
+  const r=renderer.domElement.getBoundingClientRect();
+  mouse.x=((e.clientX-r.left)/r.width)*2-1; mouse.y= -((e.clientY-r.top)/r.height)*2+1;
+  ray.setFromCamera(mouse,camera);
+  const hit = ray.intersectObjects(planets.map(p=>p.core), true)[0];
+  if(hit){ const pl=planets.find(pp=>pp.core===hit.object); setInfo(pl); }
+});
+
+/* =========================
+   UI 控件
+========================= */
+const orbitSpdEl = document.getElementById('orbitSpd');
+const spinSpdEl  = document.getElementById('spinSpd');
+const orbitVal   = document.getElementById('orbitVal');
+const spinVal    = document.getElementById('spinVal');
+const showOrbits = document.getElementById('showOrbits');
+const pauseEl    = document.getElementById('pause');
+
+const trailStrEl = document.getElementById('trailStr');
+const trailVal   = document.getElementById('trailVal');
+const trailOnEl  = document.getElementById('trailOn');
+const clearTrailBtn = document.getElementById('clearTrail');
+
+let orbitSpd=parseFloat(orbitSpdEl.value), spinSpd=parseFloat(spinSpdEl.value);
+let paused=false, fxOn=true, trailOn=true, trail=parseFloat(trailStrEl.value);
+
+orbitSpdEl.addEventListener('input', ()=>{ orbitSpd=parseFloat(orbitSpdEl.value); orbitVal.textContent=orbitSpd.toFixed(2)+'×'; });
+spinSpdEl.addEventListener('input', ()=>{ spinSpd=parseFloat(spinSpdEl.value);  spinVal.textContent=spinSpd.toFixed(2)+'×'; });
+showOrbits.addEventListener('change', ()=>{ orbitGroup.visible = showOrbits.checked; });
+pauseEl.addEventListener('change', ()=>{ paused = pauseEl.checked; });
+
+trailStrEl.addEventListener('input', ()=>{ trail=parseFloat(trailStrEl.value); trailVal.textContent=trail.toFixed(2); });
+trailOnEl.addEventListener('change', ()=>{ trailOn = trailOnEl.checked; if(!trailOn) clearAccum(); });
+
+document.getElementById('reset').addEventListener('click', ()=>{
+  camera.position.set(0,140,420); controls.target.set(0,0,0); controls.update();
+});
+document.getElementById('focusEarth').addEventListener('click', ()=>{
+  const earth = planets.find(p=>p.n==="地球"); const wp=new THREE.Vector3(); earth.group.getWorldPosition(wp);
+  controls.target.copy(wp); controls.update();
+});
+document.getElementById('toggleFX').addEventListener('click', ()=>{
+  fxOn=!fxOn; solar.visible=fxOn; planets.forEach(p=>p.streaks.visible=fxOn);
+});
+clearTrailBtn.addEventListener('click', clearAccum);
+
+/* =========================
+   拖影后处理：双缓冲累积（无外部库）
+   accum = scene * (1 - trail) + accum * trail
+========================= */
+let rtScene = new THREE.WebGLRenderTarget(innerWidth, innerHeight, { type:THREE.HalfFloatType });
+let rtAccum = new THREE.WebGLRenderTarget(innerWidth, innerHeight, { type:THREE.HalfFloatType });
+let rtTemp  = new THREE.WebGLRenderTarget(innerWidth, innerHeight, { type:THREE.HalfFloatType });
+
+const fsQuadScene = new THREE.Scene();
+const fsQuadCam   = new THREE.OrthographicCamera(-1,1,1,-1,0,1);
+const fsQuadGeo   = new THREE.PlaneGeometry(2,2);
+const fsQuadMat   = new THREE.ShaderMaterial({
+  uniforms:{
+    tScene:{ value:null },
+    tAccum:{ value:null },
+    uTrail:{ value:trail } // 0~0.95
+  },
+  vertexShader:`varying vec2 vUv; void main(){ vUv=uv; gl_Position=vec4(position,1.0); }`,
+  fragmentShader:`
+    varying vec2 vUv;
+    uniform sampler2D tScene;
+    uniform sampler2D tAccum;
+    uniform float uTrail;
+    void main(){
+      vec3 sceneCol = texture2D(tScene, vUv).rgb;
+      vec3 accumCol = texture2D(tAccum, vUv).rgb;
+      vec3 outCol = mix(sceneCol, accumCol, uTrail);
+      gl_FragColor = vec4(outCol, 1.0);
+    }`,
+  depthTest:false, depthWrite:false, transparent:false
+});
+const fsQuad = new THREE.Mesh(fsQuadGeo, fsQuadMat);
+fsQuadScene.add(fsQuad);
+
+function clearAccum(){
+  const clearCol = renderer.getClearColor(new THREE.Color()).clone();
+  const clearAlpha = renderer.getClearAlpha();
+  const prev = renderer.getRenderTarget();
+  renderer.setRenderTarget(rtAccum);
+  renderer.setClearColor(0x000000, 1);
+  renderer.clear();
+  renderer.setRenderTarget(prev);
+  renderer.setClearColor(clearCol, clearAlpha);
+}
+
+/* =========================
+   动画循环
+========================= */
+let tPrev=performance.now();
+const tmpM=new THREE.Matrix4(), tmpQ=new THREE.Quaternion(), tmpS=new THREE.Vector3();
+renderer.setAnimationLoop((now)=>{
+  const dt=Math.min(0.05,(now-tPrev)/1000); tPrev=now;
+
+  if(!paused){
+    if(fxOn){
+      const {pos,vel}=solar.userData;
+      for(let i=0;i<vel.length;i++){
+        let x=pos[i*3], y=pos[i*3+1], z=pos[i*3+2];
+        const d=1/Math.max(1e-4, Math.hypot(x,y,z)); x+=x*d*vel[i]; y+=y*d*vel[i]; z+=z*d*vel[i];
+        if(x*x+y*y+z*z> (260*260)){ const nd=new THREE.Vector3().randomDirection().multiplyScalar(THREE.MathUtils.randFloat(2,5)); x=nd.x;y=nd.y;z=nd.z; }
+        pos[i*3]=x; pos[i*3+1]=y; pos[i*3+2]=z;
+      }
+      solar.geometry.attributes.position.needsUpdate=true;
+      sunGlow.scale.setScalar(SUN_R*(6.4 + Math.sin(now*0.002)*0.2));
+    }
+
+    planets.forEach(p=>{
+      const year=10/orbitSpd;
+      const w=(Math.PI*2/year)*(365/p.d);
+      p.pivot.rotation.y += w*dt;
+
+      const spinSec=2/spinSpd; const ws=(Math.PI*2/spinSec)*(24/Math.abs(p.rot));
+      p.group.rotation.y += Math.sign(p.rot||1)*ws*dt;
+
+      p.line.material.dashOffset -= 0.9*dt;
+
+      if(p.streaks.visible){
+        const inst=p.streaks; const {R,len,thick,ang,spd,off}=inst.userData;
+        for(let i=0;i<ang.length;i++){
+          ang[i]+=spd[i];
+          const a=ang[i], r=R+off[i];
+          const pos=new THREE.Vector3(Math.cos(a)*r, 0, Math.sin(a)*r);
+          const tangent=new THREE.Vector3(-Math.sin(a), 0, Math.cos(a)).normalize();
+          tmpQ.setFromUnitVectors(new THREE.Vector3(1,0,0), tangent);
+          tmpS.set(len, thick, 1);
+          tmpM.compose(pos,tmpQ,tmpS);
+          inst.setMatrixAt(i,tmpM);
+        }
+        inst.instanceMatrix.needsUpdate=true;
+      }
+    });
+  }
+
+  controls.update();
+
+  // 渲染到场景缓冲
+  renderer.setRenderTarget(trailOn ? rtScene : null);
+  renderer.render(scene,camera);
+
+  if(trailOn){
+    // 用上一帧的 rtAccum 与当前 rtScene 混合 -> 写入 rtTemp
+    fsQuadMat.uniforms.tScene.value = rtScene.texture;
+    fsQuadMat.uniforms.tAccum.value = rtAccum.texture;
+    fsQuadMat.uniforms.uTrail.value = trail;
+    renderer.setRenderTarget(rtTemp);
+    renderer.render(fsQuadScene, fsQuadCam);
+
+    // rtTemp 作为新的累计；然后把结果画到屏幕
+    // 交换 rtAccum 与 rtTemp（ping-pong）
+    const swap = rtAccum; rtAccum = rtTemp; rtTemp = swap;
+
+    renderer.setRenderTarget(null);
+    fsQuadMat.uniforms.tScene.value = rtAccum.texture; // 复用同一个材质直接显示累计纹理
+    fsQuadMat.uniforms.tAccum.value = rtAccum.texture;
+    fsQuadMat.uniforms.uTrail.value = 0.0; // 0 表示直接显示
+    renderer.render(fsQuadScene, fsQuadCam);
+  }else{
+    // 无拖影：前面已直接画到屏幕
+    renderer.setRenderTarget(null);
+  }
+});
+
+/* =========================
+   Resize：重建 RenderTarget
+========================= */
+addEventListener('resize', ()=>{
+  renderer.setSize(innerWidth,innerHeight);
+  camera.aspect=innerWidth/innerHeight; camera.updateProjectionMatrix();
+
+  rtScene.dispose(); rtAccum.dispose(); rtTemp.dispose();
+  rtScene = new THREE.WebGLRenderTarget(innerWidth, innerHeight, { type:THREE.HalfFloatType });
+  rtAccum = new THREE.WebGLRenderTarget(innerWidth, innerHeight, { type:THREE.HalfFloatType });
+  rtTemp  = new THREE.WebGLRenderTarget(innerWidth, innerHeight, { type:THREE.HalfFloatType });
+  clearAccum();
+});
+
+// 初始清空累计缓冲，避免第一帧残影脏迹
+clearAccum();
+</script>
+</body>
+</html>
